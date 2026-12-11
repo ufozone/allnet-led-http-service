@@ -41,21 +41,18 @@ class LedControllerTest {
 
     @Test
     fun testProvenTimingConstants() {
-        assertEquals(4000L, LedController.DEFAULT_SCREEN_SETTLE_DELAY_MS)
-        assertEquals(250L, LedController.ACTIVE_DISPLAY_DELAY_MS)
+        assertEquals(2500L, LedController.DEFAULT_SCREEN_SETTLE_DELAY_MS)
+        assertEquals(200L, LedController.ACTIVE_DISPLAY_DELAY_MS)
         assertEquals(500L, LedController.POST_ON_DELAY_MS)
-        assertEquals(250L, LedController.POST_WAKE_REPEAT_DELAY_MS)
+        assertEquals(300L, LedController.POST_WAKE_REPEAT_DELAY_MS)
     }
 
     @Test
-    fun testSettingsValidation() {
-        // Port validation
+    fun testSettingsValidationAndDefaults() {
+        assertEquals(2500L, SettingsManager.DEFAULT_SETTLE_DELAY_MS)
         assertTrue(SettingsManager.DEFAULT_HTTP_PORT in 1024..65535)
 
-        // Settle delay range validation
-        assertTrue(SettingsManager.DEFAULT_SETTLE_DELAY_MS in 1000L..30000L)
-
-        // Device name
-        assertEquals("ALLNET LED HTTP Service", SettingsManager.DEFAULT_DEVICE_NAME)
+        val fallbackDeviceName = SettingsManager.getDefaultDeviceName(null)
+        assertTrue(fallbackDeviceName.isNotEmpty())
     }
 }

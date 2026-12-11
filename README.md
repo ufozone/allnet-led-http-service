@@ -9,22 +9,22 @@ The app runs as a persistent Foreground Service with configurable app settings, 
 - **Local HTTP API**: NanoHTTPD server running on a configurable port (default: 8080, valid range: 1024–65535).
 - **mDNS Network Discovery**: Advertises `_allnet-led._tcp.` via `NsdManager` with instance name, port, UUID, device name, and app version TXT records.
 - **Hardware LED Control**: Direct manipulation of the RGB LED bar via root sysfs commands.
-- **Proven Hardware Timing & Repetition**:
-  - `ACTIVE_DISPLAY_DELAY_MS` = 250 ms delay before active command sequence.
+- **Hardware Timing & Repetition**:
+  - `ACTIVE_DISPLAY_DELAY_MS` = 200 ms delay before active command sequence.
   - `POST_ON_DELAY_MS` = 500 ms delay after internal `on` (0x03) power command.
-  - `POST_WAKE_REPEAT_DELAY_MS` = 250 ms delay between 1st write and 2nd repeated target write on post-activation state application.
-  - `LED readiness delay` = Configurable screen-settling interval after screen activation (default: 4000 ms, range: 1000–30000 ms).
+  - `POST_WAKE_REPEAT_DELAY_MS` = 300 ms delay between 1st write and 2nd repeated target write on post-activation state application.
+  - `LED readiness delay` = Shared screen-settling interval observed for all screen activations (default: 2500 ms, range: 1000–30000 ms).
 - **Screen Readiness Tracking (`SystemClock.elapsedRealtime()`)**:
   - Tracks display activation timestamp and deadline.
   - Requests received during screen-settling delay update `desiredMode` without executing hardware commands prematurely or resetting the settling deadline.
 - **Optional Wake Parameter**: Supports `wake=true` on LED endpoints (`/led?mode=red&wake=true`) to wake an inactive display via `KEYCODE_WAKEUP`.
 - **App Settings**:
-  - Device Name configuration.
+  - Device Name configuration defaulting to the tablet's Android device name (`Settings.Global.DEVICE_NAME` -> `Build.MODEL` -> `ALLNET LED HTTP Service`).
   - Custom HTTP Port with binding error reporting and fallback.
   - Start service on boot toggle (`Start service on boot`).
   - Partial CPU WakeLock toggle (`Keep CPU awake (recommended for always-on devices)`).
   - Configurable screen-settling delay.
-  - Battery optimization exemption status and settings shortcut.
+  - Direct battery optimization exemption request dialog (`Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`) with automatic UI status refresh and fallback handling.
 - **Material 3 Dashboard & Settings UI**: Integrated Material 3 tab interface for testing and configuration.
 
 ## Hardware / Target Device
@@ -41,17 +41,17 @@ Controlled via kernel platform driver:
 
 ### Hardware Sequence Logic
 1. **Active & Settled Display**:
-   - Waits 250 ms (`ACTIVE_DISPLAY_DELAY_MS`).
+   - Waits 200 ms (`ACTIVE_DISPLAY_DELAY_MS`).
    - If `lastAppliedMode` is `off` or `unknown`, and target is neither `off` nor `on`: sends internal `on` (0x03), aborts on failure, and waits 500 ms (`POST_ON_DELAY_MS`).
    - Sends target command ONCE.
    - Updates `lastAppliedMode` on success.
 
 2. **First Application After Screen Activation**:
-   - Waits until full screen-settling delay (`DEFAULT_SCREEN_SETTLE_DELAY_MS = 4000L`) has elapsed.
+   - Waits until full screen-settling delay (`DEFAULT_SCREEN_SETTLE_DELAY_MS = 2500L`) has elapsed.
    - Reads latest `desiredMode`.
    - Sends conditional internal `on` (0x03) if coming from `off`/`unknown` state and waits 500 ms.
    - Sends target command (1st write).
-   - Waits 250 ms (`POST_WAKE_REPEAT_DELAY_MS`).
+   - Waits 300 ms (`POST_WAKE_REPEAT_DELAY_MS`).
    - Sends target command AGAIN (2nd repeated write).
    - Updates `lastAppliedMode` only after the complete sequence succeeds.
 

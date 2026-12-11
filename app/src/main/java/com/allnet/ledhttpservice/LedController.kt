@@ -26,10 +26,10 @@ object LedController {
     private const val KEY_LAST_MODE_LEGACY = "last_mode"
 
     // Timing Constants
-    const val DEFAULT_SCREEN_SETTLE_DELAY_MS = 4000L
-    const val ACTIVE_DISPLAY_DELAY_MS = 250L
+    const val DEFAULT_SCREEN_SETTLE_DELAY_MS = 2500L
+    const val ACTIVE_DISPLAY_DELAY_MS = 200L
     const val POST_ON_DELAY_MS = 500L
-    const val POST_WAKE_REPEAT_DELAY_MS = 250L
+    const val POST_WAKE_REPEAT_DELAY_MS = 300L
 
     // LinkedHashMap to preserve the logical order of public modes (dim_up/dim_down disabled)
     private val modeMap = linkedMapOf(
@@ -265,7 +265,7 @@ object LedController {
 
     /**
      * Hardware sequence for active & settled display:
-     * 1. Wait 250ms (ACTIVE_DISPLAY_DELAY_MS).
+     * 1. Wait 200ms (ACTIVE_DISPLAY_DELAY_MS).
      * 2. Conditional internal ON (0x03) + 500ms delay.
      * 3. Target command ONCE.
      */
@@ -308,7 +308,7 @@ object LedController {
      * Hardware sequence for post-activation (first application after screen wake):
      * 1. Conditional internal ON (0x03) + 500ms delay.
      * 2. Target command (1st write).
-     * 3. Wait 250ms (POST_WAKE_REPEAT_DELAY_MS).
+     * 3. Wait 300ms (POST_WAKE_REPEAT_DELAY_MS).
      * 4. Target command (2nd write - post-wake repeat).
      */
     private suspend fun executeHardwareSequencePostWake(targetMode: String): Boolean {

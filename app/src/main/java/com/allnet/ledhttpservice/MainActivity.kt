@@ -1,6 +1,5 @@
 package com.allnet.ledhttpservice
 
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -27,8 +26,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.allnet.ledhttpservice.ui.theme.LEDHTTPServiceTheme
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -159,7 +161,7 @@ fun DashboardScreen() {
                     color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.1f)
                 )
 
-                Text("Device Name: ${SettingsManager.getDeviceName()}", style = MaterialTheme.typography.bodyMedium)
+                Text("Device Name: ${SettingsManager.getDeviceName(context)}", style = MaterialTheme.typography.bodyMedium)
                 Text("Network Address: $ipAddress", style = MaterialTheme.typography.bodyMedium)
                 Text("Desired Mode: $desiredMode", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                 Text("Last Applied Mode: $lastAppliedMode", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
@@ -209,9 +211,10 @@ fun DashboardScreen() {
 @Composable
 fun SettingsScreen() {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scrollState = rememberScrollState()
 
-    var deviceName by remember { mutableStateOf(SettingsManager.getDeviceName()) }
+    var deviceName by remember { mutableStateOf(SettingsManager.getDeviceName(context)) }
     var httpPortText by remember { mutableStateOf(SettingsManager.getHttpPort().toString()) }
     var settleDelayText by remember { mutableStateOf(SettingsManager.getScreenSettleDelayMs().toString()) }
     var bootStart by remember { mutableStateOf(SettingsManager.getBootStart()) }
@@ -219,6 +222,18 @@ fun SettingsScreen() {
 
     var isBatteryIgnored by remember {
         mutableStateOf(isBatteryOptimizationIgnored(context))
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isBatteryIgnored = isBatteryOptimizationIgnored(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     Column(
@@ -232,7 +247,7 @@ fun SettingsScreen() {
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Device Name", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text("Used in dashboard title and mDNS advertisement.", style = MaterialTheme.typography.bodySmall)
+                Text("Defaults to tablet device name. Used in dashboard title and mDNS advertisement.", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(
                     value = deviceName,
                     onValueChange = { deviceName = it },
@@ -289,7 +304,7 @@ fun SettingsScreen() {
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("LED readiness delay after screen activation (ms)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text("The RK3399 tablet hardware needs time after display activation before accepting LED commands reliably. Default: 4000 ms (Range: 1000–30000 ms).", style = MaterialTheme.typography.bodySmall)
+                Text("Shared screen-settling interval observed for all screen activations before applying LED commands. Default: 2500 ms (Range: 1000–30000 ms).", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(
                     value = settleDelayText,
                     onValueChange = { settleDelayText = it.filter { c -> c.isDigit() } },
@@ -369,13 +384,12 @@ fun SettingsScreen() {
                     color = if (isBatteryIgnored) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                 )
                 Text(
-                    "Exempting the app prevents Android OS from throttling the foreground service. Note: Exemption does not guarantee uninterrupted execution if system root/hardware fails.",
+                    "Exempting the app prevents Android OS from throttling the persistent local HTTP service. Note: Permission usage is subject to Google Play policy requirements.",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Button(
                     onClick = {
-                        openBatteryOptimizationSettings(context)
-                        isBatteryIgnored = isBatteryOptimizationIgnored(context)
+                        requestBatteryOptimizationExemption(context)
                     },
                     modifier = Modifier.align(Alignment.End)
                 ) {
@@ -391,18 +405,24 @@ fun isBatteryOptimizationIgnored(context: Context): Boolean {
     return pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
 }
 
-fun openBatteryOptimizationSettings(context: Context) {
+fun requestBatteryOptimizationExemption(context: Context) {
+    if (isBatteryOptimizationIgnored(context)) {
+        Toast.makeText(context, "Battery optimization exemption is already active.", Toast.LENGTH_SHORT).show()
+        return
+    }
+
     try {
-        val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:${context.packageName}")
+        }
         context.startActivity(intent)
-    } catch (_: ActivityNotFoundException) {
+    } catch (_: Exception) {
         try {
-            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                data = Uri.parse("package:${context.packageName}")
-            }
-            context.startActivity(intent)
+            val fallbackIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            context.startActivity(fallbackIntent)
+            Toast.makeText(context, "Direct request unavailable. Opening battery settings.", Toast.LENGTH_LONG).show()
         } catch (_: Exception) {
-            Toast.makeText(context, "Battery optimization settings unavailable", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Battery optimization settings unavailable on this device.", Toast.LENGTH_SHORT).show()
         }
     }
 }
