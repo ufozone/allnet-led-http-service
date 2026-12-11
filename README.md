@@ -77,7 +77,7 @@ TXT records:
   {
     "success": true,
     "service": "led-http-service",
-    "deviceName": "ALLNET LED HTTP Service",
+    "deviceName": "Kitchen Tablet",
     "port": 8080,
     "desiredMode": "red",
     "lastAppliedMode": "red",
