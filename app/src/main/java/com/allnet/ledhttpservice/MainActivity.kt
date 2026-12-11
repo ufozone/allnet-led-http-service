@@ -31,10 +31,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        
+
         // Ensure the service is running
         startService(Intent(this, LedService::class.java))
-        
+
         setContent {
             LEDHTTPServiceTheme {
                 Scaffold(
@@ -59,6 +59,16 @@ class MainActivity : ComponentActivity() {
 fun DashboardScreen(modifier: Modifier = Modifier) {
     val ipAddress = remember { getLocalIpAddress() ?: "Unknown" }
     val modes = remember { LedController.getAvailableModes() }
+
+    var desiredMode by remember { mutableStateOf(LedController.getDesiredMode()) }
+    var lastAppliedMode by remember { mutableStateOf(LedController.getLastAppliedMode()) }
+    var isPending by remember { mutableStateOf(LedController.isPending()) }
+
+    fun refreshStatus() {
+        desiredMode = LedController.getDesiredMode()
+        lastAppliedMode = LedController.getLastAppliedMode()
+        isPending = LedController.isPending()
+    }
 
     Column(
         modifier = modifier
@@ -94,12 +104,12 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
                         color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
                 }
-                
+
                 HorizontalDivider(
                     modifier = Modifier.padding(vertical = 8.dp),
                     color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.1f)
                 )
-                
+
                 Text(
                     "Network Address: $ipAddress",
                     style = MaterialTheme.typography.bodyLarge,
@@ -107,6 +117,23 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
                 )
                 Text(
                     "Service Port: 8080",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+                Text(
+                    "Desired Mode: $desiredMode",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+                Text(
+                    "Last Applied Mode: $lastAppliedMode",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+                Text(
+                    "Pending State Application: ${if (isPending) "Yes (Deferred)" else "No"}",
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSecondaryContainer
                 )
@@ -132,7 +159,10 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
         ) {
             items(modes) { mode ->
                 FilledTonalButton(
-                    onClick = { LedController.setLed(mode) },
+                    onClick = {
+                        LedController.setLed(mode)
+                        refreshStatus()
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(64.dp),

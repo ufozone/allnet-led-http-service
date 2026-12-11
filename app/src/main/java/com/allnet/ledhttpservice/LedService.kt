@@ -1,10 +1,14 @@
 package com.allnet.ledhttpservice
 
 import android.app.*
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 
 /**
@@ -13,8 +17,18 @@ import androidx.core.app.NotificationCompat
  */
 class LedService : Service() {
 
+    private val TAG = "LedService"
     private val CHANNEL_ID = "LedServiceChannel"
     private var httpServer: LedHttpServer? = null
+
+    private val screenOnReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_ON) {
+                Log.d(TAG, "ACTION_SCREEN_ON received")
+                LedController.onScreenActivated()
+            }
+        }
+    }
 
     override fun onCreate() {
         // Critical: Initialize LedController first to ensure persistence works for all subsequent calls
@@ -22,7 +36,7 @@ class LedService : Service() {
 
         super.onCreate()
         createNotificationChannel()
-        
+
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("LED HTTP Service")
             .setContentText("Server running on port 8080...")
@@ -37,7 +51,18 @@ class LedService : Service() {
             startForeground(1, notification)
         }
 
+        registerScreenOnReceiver()
         startServer()
+    }
+
+    private fun registerScreenOnReceiver() {
+        try {
+            val filter = IntentFilter(Intent.ACTION_SCREEN_ON)
+            registerReceiver(screenOnReceiver, filter)
+            Log.d(TAG, "Registered ACTION_SCREEN_ON receiver")
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to register screenOnReceiver: ${e.message}")
+        }
     }
 
     private fun startServer() {
@@ -50,6 +75,11 @@ class LedService : Service() {
     }
 
     override fun onDestroy() {
+        try {
+            unregisterReceiver(screenOnReceiver)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to unregister screenOnReceiver: ${e.message}")
+        }
         httpServer?.stop()
         super.onDestroy()
     }

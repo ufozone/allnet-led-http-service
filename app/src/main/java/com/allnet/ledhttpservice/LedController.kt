@@ -3,6 +3,16 @@ package com.allnet.ledhttpservice
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
+import kotlinx.coroutines.*
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.Executors
+
+sealed class SetLedResult {
+    data class Success(val mode: String, val pending: Boolean) : SetLedResult()
+    object InvalidWake : SetLedResult()
+    object InvalidMode : SetLedResult()
+    data class ExecutionFailed(val message: String) : SetLedResult()
+}
 
 /**
  * Singleton controller for handling LED hardware commands.
@@ -11,19 +21,19 @@ import android.util.Log
 object LedController {
     private const val TAG = "LedController"
     private const val PREFS_NAME = "LedControllerPrefs"
-    private const val KEY_LAST_MODE = "last_mode"
+    private const val KEY_DESIRED_MODE = "desired_mode"
+    private const val KEY_LAST_APPLIED_MODE = "last_applied_mode"
+    private const val KEY_LAST_MODE_LEGACY = "last_mode"
 
     // Timing Constants
-    private const val DELAY_WAKE_LONG = 4000L   // Delay if display was off
-    private const val DELAY_WAKE_SHORT = 250L   // Delay if display was already on
-    private const val DELAY_POST_ON = 500L      // Delay after internal 'on' command
-    private const val DELAY_RETRY = 250L        // Delay between retries if display was off
+    const val DELAY_SCREEN_ON_SETTLE = 1500L  // Settling delay after screen activation
+    private const val DELAY_POST_ON = 200L      // Delay after internal 'on' command
 
     // LinkedHashMap to preserve the logical order of modes
     private val modeMap = linkedMapOf(
         // Brightness
-        //"dim_up" to "0x00",
-        //"dim_down" to "0x01",
+        "dim_up" to "0x00",
+        "dim_down" to "0x01",
         // Power
         "off" to "0x02",
         "on" to "0x03",
@@ -55,13 +65,37 @@ object LedController {
     private var appContext: Context? = null
     private var prefs: SharedPreferences? = null
 
+    private val singleThreadExecutor = Executors.newSingleThreadExecutor()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val hardwareDispatcher = singleThreadExecutor.asCoroutineDispatcher()
+    private val hardwareScope = CoroutineScope(hardwareDispatcher + SupervisorJob())
+
+    private val pendingBrightnessActions = ConcurrentLinkedQueue<String>()
+    private var deferredScreenOnJob: Job? = null
+
     /**
      * Initializes the controller with a context to enable disk persistence.
      */
     fun init(context: Context) {
         val app = context.applicationContext
         appContext = app
-        prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val p = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs = p
+
+        // Migrate legacy "last_mode" preference if present
+        if (!p.contains(KEY_DESIRED_MODE) || !p.contains(KEY_LAST_APPLIED_MODE)) {
+            if (p.contains(KEY_LAST_MODE_LEGACY)) {
+                val legacyMode = p.getString(KEY_LAST_MODE_LEGACY, "unknown") ?: "unknown"
+                val editor = p.edit()
+                if (!p.contains(KEY_DESIRED_MODE)) {
+                    editor.putString(KEY_DESIRED_MODE, legacyMode)
+                }
+                if (!p.contains(KEY_LAST_APPLIED_MODE)) {
+                    editor.putString(KEY_LAST_APPLIED_MODE, legacyMode)
+                }
+                editor.apply()
+            }
+        }
     }
 
     private fun getContext(): Context = checkNotNull(appContext) { "LedController must be initialized." }
@@ -69,68 +103,186 @@ object LedController {
 
     fun getAvailableModes(): List<String> = modeMap.keys.toList()
 
-    fun getLastMode(): String {
-        return getPrefs().getString(KEY_LAST_MODE, "unknown") ?: "unknown"
+    fun getDesiredMode(): String {
+        return getPrefs().getString(KEY_DESIRED_MODE, "unknown") ?: "unknown"
+    }
+
+    private fun setDesiredMode(mode: String) {
+        getPrefs().edit().putString(KEY_DESIRED_MODE, mode).apply()
+    }
+
+    fun getLastAppliedMode(): String {
+        return getPrefs().getString(KEY_LAST_APPLIED_MODE, "unknown") ?: "unknown"
+    }
+
+    private fun setLastAppliedMode(mode: String) {
+        getPrefs().edit().putString(KEY_LAST_APPLIED_MODE, mode).apply()
+    }
+
+    fun isPending(): Boolean {
+        val desired = getDesiredMode()
+        val lastApplied = getLastAppliedMode()
+        val isInteractive = appContext?.let { WakeHelper.isInteractive(it) } ?: true
+        val hasPendingBrightness = pendingBrightnessActions.isNotEmpty()
+        val isJobActive = synchronized(this) { deferredScreenOnJob?.isActive == true }
+
+        if (!isInteractive && desired != "unknown") {
+            return true
+        }
+        if (hasPendingBrightness || isJobActive) {
+            return true
+        }
+        return desired != "unknown" && desired != lastApplied
     }
 
     /**
-     * Sets the LED mode, applying robust timing and retries if the display was previously off.
+     * Handles LED mode request with optional wake parameter.
      */
-    fun setLed(modeName: String): Boolean {
-        val normalizedMode = modeName.lowercase()
-        val code = modeMap[normalizedMode] ?: return false
-        val currentLastMode = getLastMode()
-        
-        // 1. Detect display state BEFORE waking
-        val wasDisplayOff = !WakeHelper.isInteractive(getContext())
-        Log.d(TAG, "Request: $normalizedMode (Display off: $wasDisplayOff, Previous: $currentLastMode)")
+    fun setLed(modeName: String, wakeParam: String? = null): SetLedResult {
+        // 1. Validate wake parameter if provided
+        if (wakeParam != null) {
+            val w = wakeParam.trim().lowercase()
+            if (w != "true" && w != "false") {
+                return SetLedResult.InvalidWake
+            }
+        }
 
-        // 2. Always wake the device
-        WakeHelper.wakeDevice()
+        // 2. Validate mode
+        val normalizedMode = modeName.trim().lowercase()
+        if (!modeMap.containsKey(normalizedMode)) {
+            return SetLedResult.InvalidMode
+        }
 
-        // 3. Apply appropriate delay after wake
-        sleep(if (wasDisplayOff) DELAY_WAKE_LONG else DELAY_WAKE_SHORT)
+        val wakeRequested = wakeParam?.trim()?.lowercase() == "true"
+        val isInteractive = WakeHelper.isInteractive(getContext())
 
-        // 4. Command Execution Logic
-        if ((currentLastMode == "off" || currentLastMode == "unknown") && normalizedMode != "on" && normalizedMode != "off") {
-            Log.d(TAG, "State transition detected. Sending internal ON command (0x03).")
+        Log.d(TAG, "setLed: mode=$normalizedMode, wakeParam=$wakeParam, isInteractive=$isInteractive")
+
+        if (isInteractive) {
+            // Display is active: apply immediately on serialized hardware thread
+            return runBlocking(hardwareDispatcher) {
+                if (normalizedMode == "dim_up" || normalizedMode == "dim_down") {
+                    val success = executeBrightnessHardware(normalizedMode)
+                    if (success) {
+                        SetLedResult.Success(mode = normalizedMode, pending = false)
+                    } else {
+                        SetLedResult.ExecutionFailed("Failed to execute $normalizedMode")
+                    }
+                } else {
+                    setDesiredMode(normalizedMode)
+                    synchronized(this@LedController) {
+                        deferredScreenOnJob?.cancel()
+                    }
+                    val success = executeHardwareSequence(normalizedMode)
+                    if (success) {
+                        SetLedResult.Success(mode = normalizedMode, pending = false)
+                    } else {
+                        SetLedResult.ExecutionFailed("Failed to set LED for mode: $normalizedMode")
+                    }
+                }
+            }
+        } else {
+            // Display is inactive
+            if (normalizedMode == "dim_up" || normalizedMode == "dim_down") {
+                pendingBrightnessActions.add(normalizedMode)
+            } else {
+                setDesiredMode(normalizedMode)
+            }
+
+            if (wakeRequested) {
+                WakeHelper.wakeDevice()
+            }
+
+            return SetLedResult.Success(mode = normalizedMode, pending = true)
+        }
+    }
+
+    /**
+     * Called when ACTION_SCREEN_ON broadcast is received.
+     * Schedules deferred application of desired mode after hardware settling delay.
+     */
+    fun onScreenActivated() {
+        synchronized(this) {
+            deferredScreenOnJob?.cancel()
+            deferredScreenOnJob = hardwareScope.launch {
+                delay(DELAY_SCREEN_ON_SETTLE)
+
+                // Recheck interactivity after delay
+                if (!WakeHelper.isInteractive(getContext())) {
+                    Log.d(TAG, "Screen became inactive during settling delay. Keeping state pending.")
+                    return@launch
+                }
+
+                // Read latest desired state AFTER delay
+                val desired = getDesiredMode()
+                if (desired != "unknown") {
+                    Log.d(TAG, "Applying latest desired state after screen activation delay: $desired")
+                    executeHardwareSequence(desired)
+                } else {
+                    Log.d(TAG, "No desired state stored; skipping mode application on screen activation.")
+                }
+
+                // Process queued brightness actions
+                while (pendingBrightnessActions.isNotEmpty()) {
+                    if (!WakeHelper.isInteractive(getContext())) break
+                    val action = pendingBrightnessActions.poll() ?: break
+                    Log.d(TAG, "Executing queued brightness action after screen activation: $action")
+                    executeBrightnessHardware(action)
+                }
+            }
+        }
+    }
+
+    /**
+     * Executes the hardware command sequence for a persistent target mode.
+     */
+    private fun executeHardwareSequence(targetMode: String): Boolean {
+        if (!WakeHelper.isInteractive(getContext())) {
+            Log.d(TAG, "Display not interactive. Aborting hardware sequence.")
+            return false
+        }
+
+        val code = modeMap[targetMode] ?: return false
+        val lastApplied = getLastAppliedMode()
+
+        // Send internal ON command (0x03) if transitioning from off/unknown to another color/effect
+        if ((lastApplied == "off" || lastApplied == "unknown") && targetMode != "on" && targetMode != "off") {
+            Log.d(TAG, "State transition from $lastApplied to $targetMode. Sending internal ON command (0x03).")
             val onResult = ShellExecutor.executeRootCommand(getCommand("0x03"))
             if (!onResult.success) {
-                Log.e(TAG, "Initial ON failed. Stderr: ${onResult.stderr}")
+                Log.e(TAG, "Internal ON failed. Stderr: ${onResult.stderr}")
                 return false
             }
             sleep(DELAY_POST_ON)
         }
 
-        // 5. Execute the target mode command
-        Log.d(TAG, "Executing target mode: $normalizedMode ($code)")
-        val success = executeWithRetryIfNeed(code, wasDisplayOff)
+        Log.d(TAG, "Sending target command for mode: $targetMode ($code)")
+        val result = ShellExecutor.executeRootCommand(getCommand(code))
 
-        // 6. Persist and return
-        if (success) {
-            Log.d(TAG, "Successfully applied $normalizedMode.")
-            getPrefs().edit().putString(KEY_LAST_MODE, normalizedMode).apply()
+        if (result.success) {
+            setLastAppliedMode(targetMode)
+            Log.d(TAG, "Successfully applied mode: $targetMode")
+            return true
+        } else {
+            Log.e(TAG, "Failed to apply mode: $targetMode. ExitCode: ${result.exitCode}")
+            return false
         }
-        else {
-            Log.e(TAG, "Failed to apply $normalizedMode.")
-        }
-        return success
     }
 
-    /**
-     * Executes the root command, with an optional retry if the display was previously off.
-     */
-    private fun executeWithRetryIfNeed(code: String, shouldRetry: Boolean): Boolean {
-        val firstAttempt = ShellExecutor.executeRootCommand(getCommand(code))
-        if (!firstAttempt.success) return false
-        
-        if (shouldRetry) {
-            sleep(DELAY_RETRY)
-            val secondAttempt = ShellExecutor.executeRootCommand(getCommand(code))
-            return secondAttempt.success
+    private fun executeBrightnessHardware(action: String): Boolean {
+        if (!WakeHelper.isInteractive(getContext())) {
+            return false
         }
-        
-        return true
+        val code = modeMap[action] ?: return false
+        val lastApplied = getLastAppliedMode()
+        if (lastApplied == "off" || lastApplied == "unknown") {
+            val onResult = ShellExecutor.executeRootCommand(getCommand("0x03"))
+            if (!onResult.success) return false
+            setLastAppliedMode("on")
+            sleep(DELAY_POST_ON)
+        }
+        val result = ShellExecutor.executeRootCommand(getCommand(code))
+        return result.success
     }
 
     private fun sleep(millis: Long) {
@@ -139,5 +291,13 @@ object LedController {
 
     private fun getCommand(code: String): String {
         return "sh -c \"echo 'w $code' > /sys/devices/platform/led_con_h/zigbee_reset\""
+    }
+
+    // Testing helper
+    internal fun resetStateForTesting(desired: String = "unknown", lastApplied: String = "unknown") {
+        setDesiredMode(desired)
+        setLastAppliedMode(lastApplied)
+        pendingBrightnessActions.clear()
+        deferredScreenOnJob?.cancel()
     }
 }
