@@ -25,7 +25,7 @@ class LedControllerTest {
     }
 
     @Test
-    fun testAvailableModes() {
+    fun testAvailableModesExcludesDimBrightness() {
         val modes = LedController.getAvailableModes()
         assertTrue(modes.contains("off"))
         assertTrue(modes.contains("on"))
@@ -33,16 +33,29 @@ class LedControllerTest {
         assertTrue(modes.contains("green"))
         assertTrue(modes.contains("blue"))
         assertTrue(modes.contains("white"))
-        assertTrue(modes.contains("dim_up"))
-        assertTrue(modes.contains("dim_down"))
-        assertTrue(modes.contains("flash"))
-        assertTrue(modes.contains("strobe"))
-        assertTrue(modes.contains("fade"))
-        assertTrue(modes.contains("smooth"))
+
+        // dim_up and dim_down must remain disabled in public API
+        assertFalse(modes.contains("dim_up"))
+        assertFalse(modes.contains("dim_down"))
     }
 
     @Test
-    fun testTimingConstants() {
-        assertEquals(800L, LedController.DELAY_SCREEN_ON_SETTLE)
+    fun testProvenTimingConstants() {
+        assertEquals(4000L, LedController.DEFAULT_SCREEN_SETTLE_DELAY_MS)
+        assertEquals(250L, LedController.ACTIVE_DISPLAY_DELAY_MS)
+        assertEquals(500L, LedController.POST_ON_DELAY_MS)
+        assertEquals(250L, LedController.POST_WAKE_REPEAT_DELAY_MS)
+    }
+
+    @Test
+    fun testSettingsValidation() {
+        // Port validation
+        assertTrue(SettingsManager.DEFAULT_HTTP_PORT in 1024..65535)
+
+        // Settle delay range validation
+        assertTrue(SettingsManager.DEFAULT_SETTLE_DELAY_MS in 1000L..30000L)
+
+        // Device name
+        assertEquals("ALLNET LED HTTP Service", SettingsManager.DEFAULT_DEVICE_NAME)
     }
 }

@@ -18,9 +18,13 @@ class LedHttpServer(port: Int) : NanoHTTPD(port) {
                 val desired = LedController.getDesiredMode()
                 val lastApplied = LedController.getLastAppliedMode()
                 val pending = LedController.isPending()
+                val deviceName = SettingsManager.getDeviceName()
+                val port = LedService.activePort
                 jsonResponse("""{
                     "success": true,
                     "service": "led-http-service",
+                    "deviceName": "$deviceName",
+                    "port": $port,
                     "desiredMode": "$desired",
                     "lastAppliedMode": "$lastApplied",
                     "pending": $pending
@@ -88,6 +92,7 @@ class LedHttpServer(port: Int) : NanoHTTPD(port) {
         val desired = LedController.getDesiredMode()
         val lastApplied = LedController.getLastAppliedMode()
         val pending = LedController.isPending()
+        val deviceName = SettingsManager.getDeviceName()
 
         val modeLinks = LedController.getAvailableModes().joinToString("<br>") { mode ->
             "<a href='/led/$mode' style='font-size: 1.1em; text-decoration: none; color: #007bff;'>$mode</a> " +
@@ -98,7 +103,7 @@ class LedHttpServer(port: Int) : NanoHTTPD(port) {
             <!DOCTYPE html>
             <html>
             <head>
-                <title>LED Control Dashboard</title>
+                <title>$deviceName</title>
                 <meta name="viewport" content="width=device-width, initial-scale=1">
                 <style>
                     body { font-family: sans-serif; padding: 20px; line-height: 1.6; }
@@ -110,11 +115,11 @@ class LedHttpServer(port: Int) : NanoHTTPD(port) {
             </head>
             <body>
                 <div class="container">
-                    <h1>LED Control Panel</h1>
+                    <h1>$deviceName</h1>
                     <div class="status-box">
                         <p><strong>Desired Mode:</strong> $desired</p>
                         <p><strong>Last Applied Mode:</strong> $lastApplied</p>
-                        <p><strong>Pending:</strong> $pending</p>
+                        <p><strong>Pending Application:</strong> $pending</p>
                         <p><a href="/status">View JSON Status</a></p>
                     </div>
                     <h2>Modes</h2>
