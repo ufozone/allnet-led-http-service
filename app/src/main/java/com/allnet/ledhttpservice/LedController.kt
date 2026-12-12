@@ -33,6 +33,9 @@ object LedController {
 
     // LinkedHashMap to preserve the logical order of public modes (dim_up/dim_down disabled)
     private val modeMap = linkedMapOf(
+        // Brightness
+        //"dim_up" to "0x00",
+        //"dim_down" to "0x01",
         // Power
         "off" to "0x02",
         "on" to "0x03",

@@ -29,7 +29,7 @@ object MdnsAdvertiser {
             setPort(port)
             setAttribute("id", SettingsManager.getInstallationUuid())
             setAttribute("name", deviceName)
-            setAttribute("appVersion", "1.0")
+            setAttribute("appVersion", "3.0")
         }
 
         val listener = object : NsdManager.RegistrationListener {
