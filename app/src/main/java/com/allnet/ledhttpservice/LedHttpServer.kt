@@ -13,81 +13,116 @@ class LedHttpServer(port: Int) : NanoHTTPD(port) {
 
         return when {
             uri == "/health" -> jsonResponse("""{"success": true}""")
-            
-            uri == "/status" -> jsonResponse("""{
-                "success": true,
-                "service": "led-http-service",
-                "lastMode": "${LedController.getLastMode()}"
-            }""")
-            
+
+            uri == "/status" -> {
+                val desired = LedController.getDesiredMode()
+                val lastApplied = LedController.getLastAppliedMode()
+                val pending = LedController.isPending()
+                val deviceName = SettingsManager.getDeviceName()
+                val port = LedService.activePort
+                jsonResponse("""{
+                    "success": true,
+                    "service": "led-http-service",
+                    "deviceName": "$deviceName",
+                    "port": $port,
+                    "desiredMode": "$desired",
+                    "lastAppliedMode": "$lastApplied",
+                    "pending": $pending
+                }""".trimIndent())
+            }
+
             uri == "/wake" -> {
                 WakeHelper.wakeDevice()
                 jsonResponse("""{"success": true, "action": "wake"}""")
             }
-            
+
             uri.startsWith("/led") -> handleLedCommand(uri, params)
-            
+
             uri == "/modes" -> {
                 val modes = LedController.getAvailableModes().joinToString("\", \"")
                 jsonResponse("""{"modes": ["$modes"]}""")
             }
-            
+
             uri == "/help" -> jsonResponse("""{
                 "endpoints": [
-                    "/health", 
-                    "/status", 
-                    "/wake", 
-                    "/led?mode={name}", 
-                    "/led/{name}", 
-                    "/modes", 
+                    "/health",
+                    "/status",
+                    "/wake",
+                    "/led?mode={name}&wake={true|false}",
+                    "/led/{name}?wake={true|false}",
+                    "/modes",
                     "/help"
                 ]
             }""")
-            
+
             uri == "/" -> generateHtmlDashboard()
-            
+
             else -> newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "Not Found")
         }
     }
 
     private fun handleLedCommand(uri: String, params: Map<String, String>): Response {
-        // Support /led?mode=red or /led/red
-        val input = params["mode"] ?: uri.substringAfterLast("/led/").takeIf { it.isNotEmpty() }
-        
-        if (input == null) {
+        val rawModeFromPath = uri.substringAfter("/led/").takeIf { it.isNotEmpty() && !it.contains("/") }
+        val input = params["mode"] ?: rawModeFromPath
+
+        if (input.isNullOrBlank()) {
             return jsonResponse("""{"success": false, "message": "Missing 'mode' parameter"}""", Response.Status.BAD_REQUEST)
         }
 
-        val success = LedController.setLed(input)
-        return if (success) {
-            jsonResponse("""{"success": true, "mode": "$input"}""")
-        } else {
-            jsonResponse("""{"success": false, "message": "Failed to set LED for mode: $input"}""", Response.Status.INTERNAL_ERROR)
+        val wakeParam = params["wake"]
+
+        return when (val result = LedController.setLed(input, wakeParam)) {
+            is SetLedResult.InvalidWake -> {
+                jsonResponse("""{"success": false, "message": "Invalid 'wake' parameter value"}""", Response.Status.BAD_REQUEST)
+            }
+            is SetLedResult.InvalidMode -> {
+                jsonResponse("""{"success": false, "message": "Invalid 'mode' parameter: $input"}""", Response.Status.BAD_REQUEST)
+            }
+            is SetLedResult.Success -> {
+                val status = if (result.pending) Response.Status.ACCEPTED else Response.Status.OK
+                jsonResponse("""{"success": true, "mode": "${result.mode}", "pending": ${result.pending}}""", status)
+            }
+            is SetLedResult.ExecutionFailed -> {
+                jsonResponse("""{"success": false, "message": "${result.message}"}""", Response.Status.INTERNAL_ERROR)
+            }
         }
     }
 
     private fun generateHtmlDashboard(): Response {
+        val desired = LedController.getDesiredMode()
+        val lastApplied = LedController.getLastAppliedMode()
+        val pending = LedController.isPending()
+        val deviceName = SettingsManager.getDeviceName()
+
         val modeLinks = LedController.getAvailableModes().joinToString("<br>") { mode ->
-            "<a href='/led/$mode' style='font-size: 1.2em; text-decoration: none; color: #007bff;'>$mode</a>"
+            "<a href='/led/$mode' style='font-size: 1.1em; text-decoration: none; color: #007bff;'>$mode</a> " +
+            "(<a href='/led/$mode?wake=true' style='font-size: 0.9em; text-decoration: none; color: #28a745;'>+wake</a>)"
         }
-        
+
         val html = """
             <!DOCTYPE html>
             <html>
             <head>
-                <title>LED Control Dashboard</title>
+                <title>$deviceName</title>
                 <meta name="viewport" content="width=device-width, initial-scale=1">
                 <style>
                     body { font-family: sans-serif; padding: 20px; line-height: 1.6; }
                     .container { max-width: 600px; margin: auto; }
                     h1 { color: #333; }
+                    .status-box { background: #f8f9fa; border: 1px solid #e9ecef; padding: 15px; border-radius: 8px; margin-bottom: 20px; }
                     .modes { columns: 2; -webkit-columns: 2; -moz-columns: 2; }
                 </style>
             </head>
             <body>
                 <div class="container">
-                    <h1>LED Control Panel</h1>
-                    <p>Status: <a href="/status">View JSON Status</a></p>
+                    <h1>$deviceName</h1>
+                    <div class="status-box">
+                        <p><strong>Desired Mode:</strong> $desired</p>
+                        <p><strong>Last Applied Mode:</strong> $lastApplied</p>
+                        <p><strong>Pending Application:</strong> $pending</p>
+                        <p><a href="/status">View JSON Status</a></p>
+                    </div>
+                    <h2>Modes</h2>
                     <div class="modes">
                         $modeLinks
                     </div>
@@ -97,7 +132,7 @@ class LedHttpServer(port: Int) : NanoHTTPD(port) {
             </body>
             </html>
         """.trimIndent()
-        
+
         return newFixedLengthResponse(Response.Status.OK, "text/html", html)
     }
 

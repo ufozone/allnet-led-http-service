@@ -1,153 +1,96 @@
 # LED HTTP Service for ALLNET Meeting Room Tablet (RK3399)
 
 ## Overview
-LED HTTP Service is an Android application specifically designed for the **ALLNET Meeting Room RGB LED Tablet RK3399 Android 10**. It acts as a bridge between your network and the tablet's hardware LED bar, exposing a local HTTP API to control the light frame remotely.
+LED HTTP Service is an Android application specifically designed for the **ALLNET Meeting Room RGB LED Tablet RK3399 Android 10**. It acts as a bridge between your network and the tablet's hardware LED bar, exposing a local HTTP API and mDNS network discovery to control the light frame remotely.
 
-The app is built to be a robust background utility, running as a persistent Foreground Service that automatically starts on system boot. It handles complex hardware behaviors, such as mandatory display activation and state-dependent timing, ensuring reliable LED control for integration with room booking systems and automation platforms.
+The app runs as a persistent Foreground Service with configurable app settings, persistent state separation, screen readiness tracking, and hardware command repetition for maximum hardware reliability.
 
 ## Features
-- **Local HTTP API**: Lightweight NanoHTTPD server running on port 8080.
-- **Hardware LED Control**: Direct manipulation of the RGB LED bar via root-level sysfs commands.
-- **Adaptive Hardware Timing**: Detects if the display was off and applies robust delays and retries to ensure command registration.
-- **Smart Display Management**: Automatically wakes the tablet display before every LED command sequence.
-- **Persistent State**: Remembers the last set mode across service restarts and reboots.
-- **Auto-Start on Boot**: Automatically initializes the service when the tablet finishes booting.
-- **Foreground Service**: Maintains a persistent background process with a system notification.
-- **Material 3 Dashboard**: Polished, tablet-optimized local UI to monitor status and manually test modes.
+- **Local HTTP API**: NanoHTTPD server running on a configurable port (default: 8080, valid range: 1024–65535).
+- **mDNS Network Discovery**: Advertises `_allnet-led._tcp.` via `NsdManager` with instance name, port, UUID, device name, and app version TXT records.
+- **Hardware LED Control**: Direct manipulation of the RGB LED bar via root sysfs commands.
+- **Hardware Timing & Repetition**:
+  - `ACTIVE_DISPLAY_DELAY_MS` = 200 ms delay before active command sequence.
+  - `POST_ON_DELAY_MS` = 500 ms delay after internal `on` (0x03) power command.
+  - `POST_WAKE_REPEAT_DELAY_MS` = 300 ms delay between 1st write and 2nd repeated target write on post-activation state application.
+  - `LED readiness delay` = Shared screen-settling interval observed for all screen activations (default: 2500 ms, range: 1000–30000 ms).
+- **Screen Readiness Tracking (`SystemClock.elapsedRealtime()`)**:
+  - Tracks display activation timestamp and deadline.
+  - Requests received during screen-settling delay update `desiredMode` without executing hardware commands prematurely or resetting the settling deadline.
+- **Optional Wake Parameter**: Supports `wake=true` on LED endpoints (`/led?mode=red&wake=true`) to wake an inactive display via `KEYCODE_WAKEUP`.
+- **App Settings**:
+  - Device Name configuration defaulting to the tablet's Android device name (`Settings.Global.DEVICE_NAME` -> `Build.MODEL` -> `ALLNET LED HTTP Service`).
+  - Custom HTTP Port with binding error reporting and fallback.
+  - Start service on boot toggle (`Start service on boot`).
+  - Partial CPU WakeLock toggle (`Keep CPU awake (recommended for always-on devices)`).
+  - Configurable screen-settling delay.
+  - Direct battery optimization exemption request dialog (`Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`) with automatic UI status refresh and fallback handling.
+- **Material 3 Dashboard & Settings UI**: Integrated Material 3 tab interface for testing and configuration.
 
 ## Hardware / Target Device
-This application is specifically developed and tested for:
 - **Device**: ALLNET Meeting Room RGB LED Tablet RK3399 Android 10 (10" or 15" variants).
 - **Chipset**: Rockchip RK3399.
 - **OS**: Android 10 (API 29).
-- **Requirement**: The device **must have root access** for the shell commands to reach the hardware platform.
+- **Requirement**: The device **must have root access** (`su`) for shell commands to reach hardware.
 
 ## How It Works
+
 ### Hardware Command
-The LED bar is controlled by writing specific hex codes to the kernel's platform driver:
+Controlled via kernel platform driver:
 `sh -c "echo 'w $CODE' > /sys/devices/platform/led_con_h/zigbee_reset"`
 
-### Intelligent Wakeup & Timing
-On this hardware, the LED controller is only reliable when the display is active. The app handles this automatically:
-1.  **Detection**: Checks `PowerManager.isInteractive()` to see if the screen was off.
-2.  **Wakeup**: Executes `input keyevent KEYCODE_WAKEUP`.
-3.  **Adaptive Delay**: 
-    - If display was **OFF**: Waits **4000ms** (4s) for hardware initialization.
-    - If display was **ON**: Waits **250ms**.
-4.  **Sequence Reliability**: 
-    - If the display was previously off, the app automatically **retries** the target LED command after a **250ms** interval to ensure the hardware bus processes the change.
+### Hardware Sequence Logic
+1. **Active & Settled Display**:
+   - Waits 200 ms (`ACTIVE_DISPLAY_DELAY_MS`).
+   - If `lastAppliedMode` is `off` or `unknown`, and target is neither `off` nor `on`: sends internal `on` (0x03), aborts on failure, and waits 500 ms (`POST_ON_DELAY_MS`).
+   - Sends target command ONCE.
+   - Updates `lastAppliedMode` on success.
 
-### Power-On Logic
-If the device is currently in the `off` mode, it must be logically "powered on" before a color can be applied. When switching from `off` or `unknown` to a color/effect, the app sends the internal `on` (0x03) command and waits **500ms** before applying the final target mode.
+2. **First Application After Screen Activation**:
+   - Waits until full screen-settling delay (`DEFAULT_SCREEN_SETTLE_DELAY_MS = 2500L`) has elapsed.
+   - Reads latest `desiredMode`.
+   - Sends conditional internal `on` (0x03) if coming from `off`/`unknown` state and waits 500 ms.
+   - Sends target command (1st write).
+   - Waits 300 ms (`POST_WAKE_REPEAT_DELAY_MS`).
+   - Sends target command AGAIN (2nd repeated write).
+   - Updates `lastAppliedMode` only after the complete sequence succeeds.
 
-## LED Modes
-The following modes are supported by the public API, listed in their logical order:
+3. **Screen Readiness Tracking**:
+   - On `ACTION_SCREEN_ON`: establishes readiness deadline = `elapsedRealtime + settleDelayMs`.
+   - Requests received while settling update `desiredMode` and return `202 Accepted` (`pending: true`), without interrupting or restarting the deadline.
+   - On `ACTION_SCREEN_OFF`: clears readiness deadline and cancels delayed jobs.
 
-**Power**
-- `off`, `on`
-
-**Base Colors**
-- `red`, `green`, `blue`, `white`
-
-**Extended Colors**
-- `orange_red`, `orange`, `yellow_orange`, `yellow`, `turquoise`, `light_blue`, `cyan`, `medium_blue`, `blue_green`, `violet`, `purple`, `pink`
-
-**Dynamic Effects**
-- `flash`, `strobe`, `fade`, `smooth`
+## mDNS Discovery
+Service type: `_allnet-led._tcp.`
+TXT records:
+- `id=<installation UUID>`
+- `name=<configured device name>`
+- `appVersion=1.0`
 
 ## HTTP API
-The server listens on **port 8080**.
 
 ### Endpoints
-
-#### 1. Home / Dashboard
-`GET /`
-Returns a tablet-friendly HTML control panel for manual interaction.
-
-#### 2. Health Check
-`GET /health`
-- **Response**: `{"success": true}`
-
-#### 3. Service Status
-`GET /status`
-- **Response**:
+- `GET /` - HTML Dashboard
+- `GET /health` - `{"success": true}`
+- `GET /status` - Status JSON:
   ```json
   {
     "success": true,
     "service": "led-http-service",
-    "lastMode": "red"
+    "deviceName": "Kitchen Tablet",
+    "port": 8080,
+    "desiredMode": "red",
+    "lastAppliedMode": "red",
+    "pending": false
   }
   ```
-
-#### 4. List Available Modes
-`GET /modes`
-- **Response**: `{"modes": ["off", "on", ... ]}`
-
-#### 5. Wake Display
-`GET /wake`
-- **Response**: `{"success": true, "action": "wake"}`
-
-#### 6. Set LED Mode
-`GET /led?mode={name}` or `GET /led/{name}`
-- **Parameters**: `mode` (string)
-- **Response**: `{"success": true, "mode": "green"}`
-- **Error Response**: `{"success": false, "message": "Failed to set LED for mode: ..."}`
-
-#### 7. Help
-`GET /help`
-- **Response**: Returns a JSON list of all available endpoints and usage hints.
-
-## Example curl Commands
-```bash
-# Set mode to red
-curl "http://TABLET_IP:8080/led?mode=red"
-
-# Turn LED off
-curl "http://TABLET_IP:8080/led/off"
-
-# Get current state
-curl "http://TABLET_IP:8080/status"
-```
-
-## Build Instructions
-1. Open the project in **Android Studio**.
-2. Sync Project with Gradle Files.
-3. Build the APK via **Build > Build Bundle(s) / APK(s) > Build APK(s)**.
-
-Alternatively, use the Gradle wrapper from the terminal:
-```bash
-./gradlew assembleDebug
-```
-
-## Installation
-1. Enable **USB Debugging** on the tablet.
-2. Install the APK via ADB:
-   ```bash
-   adb install app-debug.apk
-   ```
-3. Open the app once to grant any necessary permissions and allow the root manager (e.g., Magisk) to grant root access.
-
-## Permissions & Android Behavior
-The app declares and uses the following:
--   `INTERNET`: For the NanoHTTPD server.
--   `RECEIVE_BOOT_COMPLETED`: To start the service automatically after restart.
--   `WAKE_LOCK`: To ensure the CPU stays active during command processing.
--   `FOREGROUND_SERVICE`: To maintain a persistent background state.
--   `usesCleartextTraffic="true"`: Required for HTTP local network access.
-
-## Project Structure
--   `LedService`: Manages the lifecycle of the HTTP server and the foreground notification.
--   `LedHttpServer`: Implements the NanoHTTPD logic and endpoint routing.
--   `LedController`: Core logic for state persistence, color mapping, and adaptive timing.
--   `ShellExecutor`: Robustly executes root commands and captures `ShellResult` (success, exitCode, stdout, stderr).
--   `WakeHelper`: Checks interactive state and manages display wakeup.
--   `BootReceiver`: Triggers the service on system startup.
--   `MainActivity`: Provides the Material 3 dashboard UI.
-
-## Notes & Caveats
--   **Root Required**: This app will not function without root access. It must be able to call `su`.
--   **Hardware Specific**: Tested exclusively on the ALLNET RK3399 series.
--   **Display Dependency**: LED commands are only reliable when the display is awake. The app handles this, but the display will briefly turn on during every LED change.
+- `GET /modes` - JSON array of available modes. Note: `dim_up` and `dim_down` are disabled.
+- `GET /wake` - Wakes display (`KEYCODE_WAKEUP`) and triggers pending LED application after settling delay.
+- `GET /led?mode={name}&wake={true|false}` or `GET /led/{name}?wake={true|false}`:
+  - `200 OK`: `{"success": true, "mode": "red", "pending": false}` (applied synchronously when active & settled)
+  - `202 Accepted`: `{"success": true, "mode": "red", "pending": true}` (deferred application)
+  - `400 Bad Request`: `{"success": false, "message": "..."}` (invalid mode or invalid wake parameter)
+- `GET /help` - Endpoint overview and parameter documentation.
 
 ## License
-This project is licensed under the MIT License. See the LICENSE file for details.
+MIT License
